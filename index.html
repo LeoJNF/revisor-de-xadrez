@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Revisor de partidas</title>
+<style>
+:root{color-scheme:light dark;--bg:#f1f1ee;--card:#fff;--tx:#262522;--line:#d5d5d0;--g:#769656}
+@media(prefers-color-scheme:dark){:root{--bg:#302e2b;--card:#262522;--tx:#eee;--line:#48463f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px system-ui,sans-serif;padding:12px}
+main{max-width:920px;margin:auto;display:grid;gap:16px;grid-template-columns:minmax(0,520px) minmax(0,1fr)}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+h1{max-width:920px;margin:0 auto 12px;font-size:20px}
+input,button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+button{cursor:pointer}button:disabled{opacity:.5}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+#board{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));aspect-ratio:1;container-type:inline-size;user-select:none}
+.sq{display:flex;align-items:center;justify-content:center;font-size:10cqw;line-height:1;background:#eeeed2;min-width:0;min-height:0;overflow:hidden;cursor:pointer}
+.sq.d{background:var(--g)}.sq.l{box-shadow:inset 0 0 0 100px #f5f66880}.sq.b{box-shadow:inset 0 0 0 4px #2b7fd4}.sq.s{box-shadow:inset 0 0 0 4px #d43d2b}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}.k{color:#222}
+#list button{display:block;width:100%;text-align:left;margin-bottom:4px}
+#list,#moves{max-height:300px;overflow:auto}
+#moves span{display:inline-block;padding:2px 6px;cursor:pointer;border-radius:4px}
+#moves span.on{background:var(--g);color:#fff}
+#board{position:relative}#board svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#bar{height:10px;background:#111;border:1px solid var(--line);margin-top:6px}#bar div{height:100%;width:50%;background:#fff}
+#rep{white-space:pre-line}
+.sq{position:relative;color:#4f6b36}.sq.d{color:#fff}
+.sq[data-r]::before,.sq[data-f]::after{position:absolute;font:700 max(10px,2.4cqw) system-ui,sans-serif}
+.sq[data-r]::before{content:attr(data-r);top:2px;left:3px}.sq[data-f]::after{content:attr(data-f);bottom:1px;right:3px}
+#guide summary{cursor:pointer;padding:8px 0}#guide table{border-collapse:collapse;width:100%}#guide td,#guide th{border:1px solid var(--line);padding:4px 8px;text-align:left}
+</style></head><body>
+<h1>Revisor de partidas</h1>
+<main>
+<section>
+<div id="board"></div><div id="bar" title="Avaliação"><div></div></div>
+<div class="row"><button id="first">⏮</button><button id="prev">◀ Anterior</button><button id="next">Próximo ▶</button><button id="best" disabled>Ver melhor lance</button><button id="try">Testar lances</button><button id="train" disabled>Treinar meus erros</button></div>
+<div id="info" aria-live="polite">Digite seu usuário do Chess.com para começar.</div>
+</section>
+<section>
+<form class="row" id="f"><input id="user" placeholder="Usuário ou link do perfil" required><button>Buscar partidas</button></form>
+<div class="row"><select id="month" hidden></select><select id="depth"><option value="10">Análise rápida</option><option value="13">Análise melhor</option><option value="16">Análise profunda (lenta)</option></select></div>
+<div id="list"></div>
+<p id="sum"></p>
+<div id="moves"></div><div class="row"><button id="report">Relatório das 10 últimas</button><button id="review">Revisar puzzles salvos</button></div><p id="rep"></p><details id="guide"><summary>Guia de notação</summary><table><tr><th>Símbolo</th><th>Significado</th><th>Exemplo</th></tr><tr><td>K</td><td>Rei</td><td></td></tr><tr><td>Q</td><td>Dama</td><td>Qe3+: dama para e3, xeque</td></tr><tr><td>R</td><td>Torre</td><td>Rxf7: torre captura em f7</td></tr><tr><td>B</td><td>Bispo</td><td></td></tr><tr><td>N</td><td>Cavalo</td><td></td></tr><tr><td>sem letra</td><td>Peão</td><td></td></tr><tr><td>x</td><td>Captura</td><td>Rxf7</td></tr><tr><td>+</td><td>Xeque</td><td>Qe3+</td></tr><tr><td>#</td><td>Xeque-mate</td><td></td></tr><tr><td>O-O</td><td>Roque pequeno</td><td></td></tr><tr><td>O-O-O</td><td>Roque grande</td><td></td></tr><tr><td>=Q</td><td>Peão promovido a dama</td><td></td></tr><tr><td>?!</td><td>Imprecisão</td><td></td></tr><tr><td>?</td><td>Erro</td><td></td></tr><tr><td>??</td><td>Erro grave</td><td></td></tr></table></details>
+</section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const GL={p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};
+let user='',fens=[new Chess().fen()],moves=[],rev=[],i=0,flip=false,busy=false,sel=null,training=null,engine;
+
+let showBest=false,monthGames=[];
+const NAME={p:'peão',n:'cavalo',b:'bispo',r:'torre',q:'dama',k:'rei'};
+const BAD=['Erro','Erro grave'];
+const sq=u=>[('abcdefgh'.indexOf(u[0])),8-u[1]];
+function draw(){
+  const pz=training&&training.list[training.n];
+  const back=!training&&showBest&&i>0;
+  const g=explore?explore.game:new Chess(pz?pz.fen:fens[back?i-1:i]);
+  const last=explore?explore.last:training||back?null:moves[i-1];
+  $('board').innerHTML='';
+  for(let n=0;n<64;n++){
+    const k=flip?63-n:n, r=k>>3, c=k%8, name='abcdefgh'[c]+(8-r), p=g.get(name);
+    const d=document.createElement('div');
+    d.className='sq'+((r+c)%2?' d':'');
+    if(n%8===0)d.dataset.r=8-r;
+    if(n>=56)d.dataset.f='abcdefgh'[c];
+    if(last&&(name===last.from||name===last.to))d.classList.add('l');
+    if(name===sel)d.classList.add('s');
+    if(p)d.innerHTML=`<span class="${p.color==='w'?'w':'k'}">${GL[p.type]}\uFE0E</span>`;
+    d.onclick=()=>click(name,g);
+    $('board').appendChild(d);
+  }
+  const arrow=explore?explore.reply:back&&rev[i-1]&&rev[i-1].best;
+  if(arrow){
+    const xy=u=>sq(u).map(v=>(flip?7-v:v)+.5);
+    const [x1,y1]=xy(arrow.slice(0,2)),[x2,y2]=xy(arrow.slice(2,4));
+    $('board').insertAdjacentHTML('beforeend',`<svg viewBox="0 0 8 8"><marker id="h" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="2.5" markerHeight="2.5" orient="auto"><path d="M0 0L4 2L0 4z" fill="#2b7fd4"/></marker><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#2b7fd4" stroke-width=".18" opacity=".85" marker-end="url(#h)"/></svg>`);
+  }
+  const cp=explore?explore.cp:!training&&rev.length?rev.cps[back?i-1:i]:0;
+  $('bar').firstElementChild.style.width=win(cp)+'%';
+  document.querySelectorAll('#moves span').forEach((e,n)=>e.classList.toggle('on',n===i-1));
+}
+let explore=null,thinking=false;
+async function probe(){
+  thinking=true;$('info').textContent='Calculando...';
+  try{
+    await startEngine();
+    const e=await evaluate(explore.game.fen(),+$('depth').value), u=e.best;
+    explore.cp=e.cp;explore.reply=u&&u!=='(none)'?u:null;
+    const m=explore.reply&&new Chess(explore.game.fen()).move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});
+    $('info').textContent=`${explore.last?explore.last.san+'. ':''}Vantagem das brancas: ${e.text}.`+(m?` Melhor lance agora: ${m.san} (seta).`:' Fim de jogo.');
+  }catch(x){$('info').textContent=x.message;}
+  thinking=false;draw();
+}
+function leave(){explore=null;$('try').textContent='Testar lances';}
+$('try').onclick=()=>{
+  if(busy||thinking)return;
+  if(explore)return show(i);
+  const fen=training?training.list[training.n].fen:fens[i];
+  training=null;sel=null;showBest=false;$('best').disabled=true;
+  explore={game:new Chess(fen),cp:0,reply:null,last:null};
+  $('try').textContent='Voltar à partida';draw();probe();
+};
+function explain(n){
+  const r=rev[n], out=[], s=n%2?-1:1;
+  if(s*rev.cps[n]>=10000&&s*rev.cps[n+1]<10000)out.push('Você tinha um mate forçado e deixou escapar.');
+  if(s*rev.cps[n+1]<=-10000)out.push('Seu lance permite mate forçado.');
+  const after=new Chess(fens[n+1]), u=r.reply;
+  const a=u&&after.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});
+  if(a)out.push(`A melhor resposta é ${a.san}`+(a.captured?`, que captura ${a.captured==='q'||a.captured==='r'?'a sua':'o seu'} ${NAME[a.captured]}.`:'.'));
+  const b=new Chess(fens[n]).move(r.bestSan);
+  if(b&&b.captured)out.push(`Você podia capturar material com ${b.san} (${NAME[b.captured]}).`);
+  return out.join(' ');
+}
+function show(n){
+  if(busy||thinking)return;
+  leave();
+  training=null;sel=null;showBest=false;flip=myFlip;i=Math.max(0,Math.min(moves.length,n));
+  draw();describe();
+}
+function describe(){
+  const r=rev[i-1];
+  $('best').disabled=!r;
+  $('best').textContent=showBest?'Voltar ao lance':'Ver melhor lance';
+  if(!r){$('info').textContent='Posição inicial.';return;}
+  $('info').textContent=`${moves[i-1].san}: ${r.tag||(r.isBest?'melhor lance':'bom lance')}. Vantagem das brancas: ${r.eval}.`+(r.isBest?'':` Melhor era ${r.bestSan}.`)+(r.tag?' '+explain(i-1):'');
+}
+const key=()=>'puzzles_'+user;
+function bank(){try{return JSON.parse(localStorage.getItem(key()))||[];}catch{return [];}}
+function save(b){try{localStorage.setItem(key(),JSON.stringify(b));}catch{}}
+function click(name,g){
+  if(thinking||busy||(!training&&!explore))return;
+  const p=g.get(name);
+  if(p&&p.color===g.turn()){sel=name;return draw();}
+  if(!sel)return;
+  if(explore){
+    const m=g.move({from:sel,to:name,promotion:'q'});
+    sel=null;
+    if(!m)return draw();
+    explore.last=m;explore.reply=null;draw();return probe();
+  }
+  const pz=training.list[training.n], ok=sel+name===pz.best.slice(0,4);
+  sel=null;draw();
+  const b=bank(), it=b.find(x=>x.fen===pz.fen);
+  if(it&&(!ok||!training.missed)){it.ok=ok?it.ok+1:0;save(b);}
+  if(!ok){training.missed=true;$('info').textContent=`Ainda não. Dica: a peça está em ${pz.best.slice(0,2)}.`;return;}
+  $('info').textContent='Acertou! ';
+  const bt=document.createElement('button');
+  bt.textContent=training.n+1<training.list.length?'Próximo':'Terminar';
+  bt.onclick=()=>{training.n++;if(training.n<training.list.length)ask();else show(0);};
+  $('info').appendChild(bt);
+}
+function ask(){
+  const pz=training.list[training.n];
+  sel=null;training.missed=false;flip=pz.fen.split(' ')[1]==='b';draw();
+  $('best').disabled=true;
+  $('info').textContent=`Puzzle ${training.n+1} de ${training.list.length}: na partida você jogou ${pz.played}. Clique na peça e no destino do lance melhor.`;
+}
+function train(list){
+  if(busy||thinking)return;
+  leave();
+  if(!list.length){$('info').textContent='Nenhum erro para treinar.';return;}
+  training={list,n:0};showBest=false;ask();
+}
+let myFlip=false;
+$('train').onclick=()=>{const all=bank();train(rev.map((r,n)=>all.find(x=>x.fen===fens[n])).filter(Boolean));};
+// some depois de dois acertos seguidos
+$('review').onclick=()=>{user=user||$('user').value.trim().toLowerCase();train(bank().filter(x=>x.ok<2).sort((a,b)=>a.ok-b.ok).slice(0,10));};
+$('best').onclick=()=>{showBest=!showBest;draw();describe();};
+document.onkeydown=e=>{
+  if(/INPUT|SELECT/.test(e.target.tagName))return;
+  if(e.key==='ArrowLeft')show(i-1);else if(e.key==='ArrowRight')show(i+1);else if(e.key==='Home')show(0);else return;
+  e.preventDefault();
+};
+async function startEngine(){
+  if(engine)return;
+  const res=await fetch('https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js');
+  if(!res.ok)throw new Error('Não consegui baixar o Stockfish.');
+  engine=new Worker(URL.createObjectURL(new Blob([await res.text()],{type:'text/javascript'})));
+  engine.postMessage('uci');
+}
+// devolve avaliação do ponto de vista das brancas
+function evaluate(fen,depth){
+  const g=new Chess(fen), sign=g.turn()==='w'?1:-1;
+  if(g.in_checkmate())return Promise.resolve({cp:-10000*sign,text:'mate'});
+  if(g.game_over())return Promise.resolve({cp:0,text:'empate'});
+  return new Promise(done=>{
+    let cp=0,text='0.0';
+    engine.onmessage=e=>{
+      const s=String(e.data), m=s.match(/score (cp|mate) (-?\d+)/);
+      if(m){
+        const v=+m[2]*sign;
+        if(m[1]==='cp'){cp=v;text=(v/100).toFixed(1);}
+        else{cp=v>0?10000:-10000;text=`mate em ${Math.abs(v)}`;}
+      }
+      if(s.startsWith('bestmove'))done({cp,text,best:s.split(' ')[1]});
+    };
+    engine.postMessage('position fen '+fen);
+    engine.postMessage('go depth '+depth);
+  });
+}
+const win=cp=>100/(1+Math.exp(-0.00368208*cp));
+
+async function compute(game,depth,label){
+  const g=new Chess();
+  if(!g.load_pgn(game.pgn.replace(/\{[^}]*\}/g,'')))throw new Error('Não consegui ler essa partida.');
+  const mv=g.history({verbose:true}), r=new Chess(), f=[r.fen()];
+  mv.forEach(m=>{r.move(m.san);f.push(r.fen());});
+  const ev=[];
+  for(let n=0;n<f.length;n++){$('info').textContent=`${label}lance ${n+1} de ${f.length}...`;ev.push(await evaluate(f[n],depth));}
+  const me=game.black.username.toLowerCase()===user?1:0, acc=[[],[]], losses=[], b=bank();
+  const res=mv.map((m,n)=>{
+    const s=n%2?-1:1, isBest=ev[n].best===m.from+m.to+(m.promotion||'');
+    const loss=isBest?0:Math.max(0,win(s*ev[n].cp)-win(s*ev[n+1].cp));
+    losses.push(loss);
+    acc[n%2].push(Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*loss)-3.1669)));
+    const u=ev[n].best, bm=new Chess(f[n]).move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});
+    const tag=loss>=30?'Erro grave':loss>=20?'Erro':loss>=10?'Imprecisão':'';
+    if(n%2===me&&BAD.includes(tag)&&!b.some(x=>x.fen===f[n]))b.push({fen:f[n],best:u,played:m.san,ok:0});
+    return {isBest,best:u,reply:ev[n+1].best,bestSan:bm?bm.san:u,eval:ev[n+1].text,tag};
+  });
+  res.cps=ev.map(e=>e.cp);save(b);
+  return {moves:mv,fens:f,rev:res,me,acc,losses};
+}
+const avg=a=>a.length?(a.reduce((x,y)=>x+y,0)/a.length).toFixed(1):'-';
+function lock(v){busy=v;$('try').disabled=$('report').disabled=$('review').disabled=v;if(v){$('train').disabled=$('best').disabled=true;}}
+async function analyze(game){
+  if(busy||thinking)return;
+  leave();lock(true);training=null;$('moves').innerHTML='';$('sum').textContent='';
+  try{
+    await startEngine();
+    const d=await compute(game,+$('depth').value,'Analisando: ');
+    ({moves,fens,rev}=d);flip=myFlip=!!d.me;
+    const count=t=>rev.filter((x,n)=>n%2===d.me&&x.tag===t).length;
+    $('sum').textContent=`Sua precisão estimada: ${avg(d.acc[d.me])}% (adversário: ${avg(d.acc[1-d.me])}%). Imprecisões: ${count('Imprecisão')}, erros: ${count('Erro')}, erros graves: ${count('Erro grave')}.`;
+    moves.forEach((m,n)=>{
+      const e=document.createElement('span');
+      e.textContent=(n%2?'':(n/2+1)+'. ')+m.san+({'Imprecisão':'?!','Erro':'?','Erro grave':'??'}[rev[n].tag]||'');
+      e.onclick=()=>show(n+1);$('moves').appendChild(e);
+    });
+    lock(false);$('train').disabled=false;show(0);
+  }catch(e){lock(false);$('info').textContent=e.message;}
+}
+$('report').onclick=async()=>{
+  const games=monthGames.slice(0,10);
+  if(busy||thinking)return;
+  if(!games.length){$('info').textContent='Busque suas partidas primeiro.';return;}
+  leave();training=null;lock(true);
+  const phase={Abertura:[0,0],'Meio-jogo':[0,0],Final:[0,0]}, open={};
+  try{
+    await startEngine();
+    for(let k=0;k<games.length;k++){
+      const g=games[k], d=await compute(g,10,`Partida ${k+1} de ${games.length}, `);
+      d.losses.forEach((l,n)=>{
+        if(n%2!==d.me)return;
+        const pieces=d.fens[n].split(' ')[0].replace(/[^nbrqNBRQ]/g,'').length;
+        const ph=phase[pieces<=6?'Final':n<20?'Abertura':'Meio-jogo'];
+        ph[0]++;if(l>=20)ph[1]++;
+      });
+      const name=(d.me?'Pretas: ':'Brancas: ')+((g.eco||'').split('/').pop().split('-').slice(0,2).join(' ')||'Outra');
+      (open[name]=open[name]||[]).push(...d.acc[d.me].slice(0,15));
+    }
+    const ph=Object.entries(phase).map(([n,[t,e]])=>`${n}: ${t?(100*e/t).toFixed(0)+'% de erros':'sem lances'}`);
+    const op=Object.entries(open).sort((a,b)=>avg(a[1])-avg(b[1])).map(([n,a])=>`${n}: ${avg(a)}% de precisão no começo`);
+    $('rep').textContent=`Relatório de ${games.length} partidas\n${ph.join('\n')}\n\nAberturas, da pior para a melhor\n${op.join('\n')}`;
+    $('info').textContent='Relatório pronto. Os erros foram para os seus puzzles.';
+  }catch(e){$('info').textContent=e.message;}
+  lock(false);$('train').disabled=!rev.length;$('best').disabled=!rev[i-1];
+};
+async function get(url){
+  const r=await fetch(url);
+  if(!r.ok)throw new Error(r.status===404?'Usuário não encontrado.':'O Chess.com não respondeu. Tente de novo.');
+  return r.json();
+}
+async function loadMonth(url){
+  $('list').textContent='Carregando...';
+  try{
+    const {games}=await get(url);
+    $('list').innerHTML='';
+    monthGames=games.filter(g=>g.rules==='chess'&&g.pgn).reverse();
+    monthGames.forEach(g=>{
+      const white=g.white.username.toLowerCase()===user, mine=white?g.white:g.black, other=white?g.black:g.white;
+      const res=mine.result==='win'?'Vitória':other.result==='win'?'Derrota':'Empate';
+      const b=document.createElement('button');
+      b.textContent=`${res} contra ${other.username} (${other.rating}), ${g.time_class}, ${new Date(g.end_time*1000).toLocaleDateString('pt-BR')}`;
+      b.onclick=()=>analyze(g);$('list').appendChild(b);
+    });
+    if(!$('list').children.length)$('list').textContent='Nenhuma partida de xadrez padrão neste mês.';
+  }catch(e){$('list').textContent=e.message;}
+}
+$('f').onsubmit=async e=>{
+  e.preventDefault();
+  user=$('user').value.trim().split(/[?#]/)[0].replace(/\/+$/,'').split('/').pop().replace(/^@/,'').toLowerCase();
+  $('user').value=user;
+  $('list').textContent='Carregando...';
+  try{
+    const {archives}=await get(`https://api.chess.com/pub/player/${encodeURIComponent(user)}/games/archives`);
+    try{localStorage.setItem('chessUser',user);}catch{}
+    if(!archives.length){$('list').textContent='Esse usuário ainda não tem partidas.';return;}
+    $('month').innerHTML=archives.reverse().map(u=>`<option value="${u}">${u.split('/').slice(-2).reverse().join('/')}</option>`).join('');
+    $('month').hidden=false;loadMonth(archives[0]);
+  }catch(x){$('list').textContent=x.message;}
+};
+$('month').onchange=()=>loadMonth($('month').value);
+$('first').onclick=()=>show(0);
+$('prev').onclick=()=>show(i-1);
+$('next').onclick=()=>show(i+1);
+try{$('user').value=localStorage.getItem('chessUser')||'';}catch{}
+draw();
+</script>
+</body></html>
